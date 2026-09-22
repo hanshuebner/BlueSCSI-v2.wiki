@@ -705,6 +705,16 @@ When enabled, the device starts with no media loaded, appearing as an empty driv
 
 **Default:** `disabled`
 
+## TapeCapacityMB
+
+**Section:** `[SCSI0-7]` (per-device only)
+
+Limit the length of an emulated tape, in megabytes.
+
+Tape images grow as the host writes them, so without a limit a tape is as large as the free space on the SD card. With a limit, a write that would cross it is refused with VOLUME OVERFLOW sense and the end-of-medium bit set, nothing is written, and READ POSITION reports end of partition once the head reaches the limit. See [Tape](Tape).
+
+**Default:** `0` (unlimited)
+
 ## Type
 
 **Section:** `[SCSI0-7]` (per-device only)
