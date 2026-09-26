@@ -16,11 +16,11 @@ This mode is compatible with most other systems as well - hence why it is the de
 
 No vendor specific quirks added.
 
-## OMNI `2`
+## OMTI `2`
 
 * OMTI non-standard LINK control.
 * Non standard REQUEST SENSE response.
-* Fixes for Tape drive support on OMNI.
+* Fixes for Tape drive support on OMTI.
 
 ## XEBEC `4`
 

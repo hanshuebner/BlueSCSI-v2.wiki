@@ -705,6 +705,26 @@ When enabled, the device starts with no media loaded, appearing as an empty driv
 
 **Default:** `disabled`
 
+## TapeCapacityMB
+
+**Section:** `[SCSI0-7]` (per-device only)
+
+Limit the length of an emulated tape, in megabytes.
+
+Tape images grow as the host writes them, so without a limit a tape is as large as the free space on the SD card. With a limit, a write that would cross it is refused with VOLUME OVERFLOW sense and the end-of-medium bit set, nothing is written, and READ POSITION reports end of partition once the head reaches the limit. See [Tape](Tape).
+
+**Default:** `0` (unlimited)
+
+## TapeDensity
+
+**Section:** `[SCSI0-7]` (per-device only)
+
+Set the density code an emulated tape reports in MODE SENSE.
+
+The value is reported until the host selects a density with MODE SELECT; from then on the selected code is reported back. Hosts that check the cartridge type against the drive they expect need the matching code, e.g. `0x10` for QIC-150, `0x11` for QIC-525, `0x13` for DDS. Decimal and `0x` hexadecimal values are accepted. See [Tape](Tape).
+
+**Default:** `0x13` (DDS)
+
 ## Type
 
 **Section:** `[SCSI0-7]` (per-device only)
