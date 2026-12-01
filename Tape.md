@@ -15,13 +15,37 @@ TP<id>_<blocksize>.<ext>
 | `TP` | Device type prefix (case-insensitive) |
 | `<id>` | SCSI ID (0-7) |
 | `<blocksize>` | Block size in bytes (optional, default 512) |
-| `<ext>` | Any file extension (e.g., `.img`, `.tap`) |
+| `<ext>` | Any file extension (e.g., `.img`, `.tap`, `.tpc`) |
 
 Examples:
 - `TP0_512.img` - Tape on SCSI ID 0, 512-byte blocks
 - `TP3.tap` - Tape on SCSI ID 3, default block size
 
-A single image file holds one tape file. The end of the file is its filemark, followed by end of data.
+A raw image file holds one tape file of fixed-size blocks. The end of the file is its filemark, followed by end of data. An image in SIMH TAP or TPC format holds a whole tape instead, see below.
+
+### Record-Structured Images (SIMH TAP and TPC)
+
+A SIMH TAP or TPC image holds a complete tape in one file: data records of individual lengths, filemarks between them, and end of data at the end of the file. This is the format emulators and tape copy tools use, so archived tapes can be used directly, and the host can read and write records of any length, as VAX/VMS does with ANSI labels and BACKUP save sets.
+
+| Format | Record layout | Recognized |
+|--------|---------------|------------|
+| SIMH TAP | 32-bit little-endian length, data padded to an even length, the length again. A length of 0 is a filemark. | By content, whatever the file is called |
+| TPC | 16-bit little-endian length, data padded to an even length. A length of 0 is a filemark. | Files named `*.tpc` |
+
+- An **empty** `*.tap` file is a blank SIMH TAP tape, an empty `*.tpc` file a blank TPC tape. The host can write them, and they grow as it does.
+- TAP images without padding bytes (the E11 variant) and TPC images without padding bytes are recognized as well.
+- SIMH TAP erase gaps are skipped, and the end-of-medium marker `0xFFFFFFFF` ends the data. A record of class 8 (recorded with an error) is returned with MEDIUM ERROR.
+- A record can be up to 16 MB in a TAP image and up to 65,534 bytes in a TPC image.
+- A raw image whose content does not parse as SIMH TAP stays a raw image, even when it is named `*.tap`. The log shows which format an image was recognized as: `Tape image holds SIMH TAP records`.
+- Multi-file tape directories always hold raw image files.
+
+A record-structured image starts in **variable block mode**: a READ returns one record, a WRITE writes one record of the transfer length, and READ BLOCK LIMITS reports 1 byte to the format's maximum. When the host selects a fixed block length with MODE SELECT, every record is one block of that length.
+
+Example: a SIMH TAP image as the tape on SCSI ID 4:
+
+```
+TP4/vms-backup.tap
+```
 
 ### Multi-File Tape (Directory-Based)
 
@@ -59,7 +83,7 @@ TapeDensity = 0x13
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `BlockSize` | 512 | Block size in bytes |
+| `BlockSize` | 512 | Block size in bytes in fixed block mode |
 | `TapeCapacityMB` | 0 (unlimited) | Maximum tape length in megabytes. A write that would cross the limit is refused with VOLUME OVERFLOW and the end-of-medium bit set, and READ POSITION reports end of partition once the head reaches the limit. |
 | `TapeDensity` | 0x13 (DDS) | Density code reported in MODE SENSE until the host selects one with MODE SELECT. Hosts that check the cartridge type against the drive they expect need the matching code, e.g. 0x10 for QIC-150, 0x11 for QIC-525, 0x13 for DDS. |
 
@@ -70,13 +94,13 @@ The default SCSI inquiry response identifies as `BLUESCSI TAPE`. An Apple-specif
 | Command | Code | Description |
 |---------|------|-------------|
 | REWIND | 0x01 | Reset tape position to beginning |
-| READ BLOCK LIMITS | 0x05 | Report min/max block size |
+| READ BLOCK LIMITS | 0x05 | Report min/max block size; 1 byte to the format maximum for TAP and TPC images |
 | READ(6) | 0x08 | Read blocks from tape (fixed or variable length) |
 | WRITE(6) | 0x0A | Write blocks to tape (fixed or variable length) |
 | WRITE FILEMARKS | 0x10 | End the current tape file |
 | SPACE | 0x11 | Move forward/backward by blocks or filemarks |
 | VERIFY | 0x13 | Verify blocks (byte compare not supported) |
-| COPY | 0x18 | Copy between the tape and a disk emulated by the same BlueSCSI |
+| COPY | 0x18 | Copy between the tape and a disk emulated by the same BlueSCSI (raw images) |
 | ERASE | 0x19 | Erase from current position to end of tape |
 | LOCATE(10) | 0x2B | Seek to a specific block position |
 | READ POSITION | 0x34 | Report current tape position |
@@ -85,6 +109,21 @@ The default SCSI inquiry response identifies as `BLUESCSI TAPE`. An Apple-specif
 Standard SCSI commands (INQUIRY, MODE SENSE, MODE SELECT, REQUEST SENSE, TEST UNIT READY) are also supported through the common SCSI2SD layer.
 
 ## Operations Detail
+
+### TAP and TPC images
+
+On a record-structured image every command works on records:
+
+- **READ** in variable block mode returns one record. When the record is shorter or longer than the transfer length, the host gets the data that fits and CHECK CONDITION with the incorrect length indicator (ILI) set; the `info` field holds the transfer length minus the record length, negative for a longer record. The head moves behind the whole record. With the SILI bit set, a length mismatch is not reported. Reading a filemark reports it with the filemark bit, reading at end of data reports BLANK CHECK.
+- **READ** with the fixed bit returns records of the selected block length; a record of another length ends the transfer with ILI set and the count of blocks not transferred in `info`.
+- **WRITE** in variable block mode writes one record of the transfer length; with the fixed bit, one record per block.
+- **WRITE FILEMARKS** writes as many filemarks as requested into the image.
+- **SPACE** moves over records, over filemarks, or to end of data, in both directions. For reverse spacing the `info` field holds a negative residue, per SCSI-2.
+- **LOCATE** and **READ POSITION** count records and filemarks from the beginning of tape.
+- Writing anywhere cuts the image at the head first, as on a real tape. Each writing command flushes the image file to the SD card.
+- **COPY** is refused with ILLEGAL REQUEST.
+
+The rest of this section describes raw images.
 
 ### READ
 
@@ -127,13 +166,14 @@ Streamer drives of the QIC era, such as the Tandberg TDC 3600 and 3800 series, i
 
 ### MODE SELECT / MODE SENSE
 
-The density code and the buffered mode that the host selects with MODE SELECT are reported back in MODE SENSE. Until the host selects a density, MODE SENSE reports the `TapeDensity` setting. Mode page 0x10 (Sequential Device Configuration) reports a 100ms write delay and auto-generation of end-of-data markers.
+The density code and the buffered mode that the host selects with MODE SELECT are reported back in MODE SENSE. A block length of 0 in the MODE SELECT block descriptor selects variable block mode, and MODE SENSE then reports a block length of 0; a non-zero block length selects fixed block mode with that length. Raw images start in fixed block mode, TAP and TPC images in variable block mode. Until the host selects a density, MODE SENSE reports the `TapeDensity` setting. Mode page 0x10 (Sequential Device Configuration) reports a 100ms write delay and auto-generation of end-of-data markers.
 
 ## Limitations
 
-- A single image file holds one tape file and one filemark; use a multi-file tape directory for archives with several files
+- A raw image file holds one tape file and one filemark; use a multi-file tape directory or a TAP/TPC image for archives with several files
+- Raw images keep no record lengths: variable-length reads return one block of the configured block size, and variable-length writes must be one block long
 - **VERIFY with byte compare** is not supported (returns ILLEGAL REQUEST)
-- **COPY** works only between the tape and a disk emulated by the same BlueSCSI
+- **COPY** works only between a raw tape image and a disk emulated by the same BlueSCSI
 - No data compression support
 - No partition support (single partition only)
 - OMTI compatibility mode forces fixed-block reads/writes regardless of host request
